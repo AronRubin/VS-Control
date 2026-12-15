@@ -26,18 +26,28 @@ function definitions(tools, settings) {
   }));
 }
 // Prompt-TSX parts arrive as their JSON tree: pieces (type 1) wrap text (type 2)
-// and opaque values (type 3). Join the text the way the renderer does; a tree
-// holding anything else is not flattened.
+// and opaque values (type 3). Join text like @vscode/prompt-tsx's renderer, but
+// only through plain pieces (ctor 1 BaseChatMessage, 2 Other): images (ctor 3),
+// documents (ctor 4), opaque values or unknown nodes make the tree unflattenable.
 function promptText(node) {
   let out = '';
-  const walk = n => {
-    if (n?.type === 2 && typeof n.text === 'string') {
-      if (n.lineBreakBefore && out && !out.endsWith('\n')) out += '\n';
-      out += n.text; return true;
+  const plain = n => n?.type === 1 && (n.ctor === 1 || n.ctor === 2) && Array.isArray(n.children);
+  const blank = n => n?.type === 2 ? !/\S/.test(n.text) : plain(n) && n.children.every(blank);
+  const walk = (n, sibling) => {
+    // IfEmpty (flags & 8) holds [alt, content] and renders content unless it is blank.
+    if (!plain(n) || (n.flags & 8 && n.children.length !== 2)) return false;
+    const children = n.flags & 8 ? [blank(n.children[1]) ? n.children[0] : n.children[1]] : n.children;
+    for (const [i, c] of children.entries()) {
+      if (c?.type === 2 && typeof c.text === 'string') {
+        // Break on lineBreakBefore, or before a piece's first text unless it directly follows text.
+        if ((c.lineBreakBefore || (i === 0 && !sibling)) && out && !out.endsWith('\n')) out += '\n';
+        out += c.text; sibling = true;
+      } else if (walk(c, sibling)) sibling = false;
+      else return false;
     }
-    return n?.type === 1 && Array.isArray(n.children) && n.children.every(walk);
+    return true;
   };
-  return walk(node) ? out : undefined;
+  return walk(node, false) ? out : undefined;
 }
 function convertResult(result) {
   const content = [];
@@ -58,6 +68,7 @@ function convertResult(result) {
     }
   }
   if (!content.length) content.push({ type: 'text', text: 'Native tool returned no content. This alone does not establish success.' });
-  return { content, ...(unsupported ? { isError: true } : {}) };
+  // hasError: the tool itself flagged its result as failed (toolResultError).
+  return { content, ...(unsupported || result?.hasError === true ? { isError: true } : {}) };
 }
 module.exports = { GROUPS, groupFor, allowed, recursive, mcpName, definitions, promptText, convertResult };
