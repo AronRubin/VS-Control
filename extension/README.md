@@ -38,7 +38,7 @@ Open http://localhost:3000 in the integrated browser and test the login form.
 
 Enable `workbench.browser.enableChatTools` for browser access. Existing tabs follow **Share with Agent** controls and native confirmations. Running tests requires a test extension for your project.
 
-Browser and testing tools are enabled by default. Use `vsControl.nativeToolGroups` in user settings to also enable available terminal, notebook, or code tools.
+Browser and testing tools are enabled by default. Use `vsControl.nativeToolGroups` in user settings to also enable available terminal, notebook, or code tools. Most notebook and code tools come from GitHub Copilot Chat and follow Copilot's own access rules and VS Code confirmations, not VS Control's workspace-only checks: `code` can read and search workspace files (including ignored files) and rename symbols, which edits files; `notebook` can read notebooks and run cells (with confirmation).
 
 In the Command Palette:
 
