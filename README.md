@@ -9,7 +9,7 @@ Works with the **Claude Code CLI and VS Code extension** through a local MCP bri
 - **Browser:** Open pages, click, type, read content, and take screenshots in VS Code's integrated browser.
 - **Tests:** Run tests, inspect failures, and use the Test Explorer.
 - **Editor:** Read diagnostics and selections, open files, and find symbols, definitions, and references.
-- **Tasks and debugging:** Run configured tasks, check exit codes, start or stop named debug configurations, set breakpoints, and read the stack, variables and expressions of a paused session.
+- **Tasks and debugging:** Run configured tasks, check exit codes, start or stop named debug configurations, set and remove breakpoints, inspect the stack and variables of a paused session, and evaluate expressions.
 
 The included skill and session hook guide Claude toward available IDE tools when relevant.
 
