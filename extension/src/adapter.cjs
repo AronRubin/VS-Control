@@ -25,9 +25,9 @@ const BUILTINS = [
   definition('vscode_context', 'Read active editor, open tabs, workspace folders and optional selected text. Includes unsaved editor state.', { includeSelection: bool }, [], true),
   definition('vscode_diagnostics', 'Read actual language-service diagnostics from the VS Code Problems panel. Lines and columns are zero-based.', { path: string, severity: { type: 'string', enum: ['error', 'warning', 'information', 'hint'] } }, [], true),
   definition('vscode_open_file', 'Open a workspace file and reveal a zero-based line and column.', { path: string, line: integer, column: integer, preview: bool }, ['path']),
-  definition('vscode_symbols', 'Use installed language providers. With path and a zero-based line and column: document symbols, definition, typeDefinition, implementation, references, hover (types and docs), codeActions (quick fixes and refactorings with their edits, not applied; endLine and endColumn widen the range), callers or callees (call hierarchy). kind=workspace finds symbols matching query, with no path.', {
+  definition('vscode_symbols', 'Use installed language providers. With path and a zero-based line and column: document symbols, definition, typeDefinition, implementation, references, hover (types and docs), codeActions (quick fixes and refactorings, never applied; endLine and endColumn widen the range; only=<kind> such as quickfix or refactor.extract narrows them; edits are listed when the provider supplies them, and resolveEdits=true also computes edits that some providers, e.g. TypeScript refactors, produce only when resolved, so narrow with only first; text edits only, file create/rename/delete and snippet edits are not listed), callers or callees (call hierarchy; callSites.uri is the file of the call ranges). kind=workspace finds symbols matching query, with no path. Results come only from language servers already running for loaded projects, and providers may cap their own results: an empty or short result does not prove absence, so fall back to text search.', {
     path: string, kind: { type: 'string', enum: ['document', 'definition', 'typeDefinition', 'implementation', 'references', 'hover', 'codeActions', 'callers', 'callees', 'workspace'] },
-    line: integer, column: integer, endLine: integer, endColumn: integer, query: string
+    line: integer, column: integer, endLine: integer, endColumn: integer, query: string, only: string, resolveEdits: bool
   }, [], true),
   definition('vscode_tasks', 'List workspace tasks and task executions observed by this bridge. Task IDs are valid until the next list call.', {}, [], true),
   definition('vscode_run_task', 'Run a task ID returned by vscode_tasks in the real VS Code task system. Returns an execution ID; inspect vscode_task_status for completion.', { id: string }, ['id']),
@@ -174,7 +174,9 @@ function createAdapter(vscode, subscriptions = []) {
           if (kind === 'workspace') {
             if (!args.query) throw new Error('kind=workspace needs a query.');
             const found = await run('vscode.executeWorkspaceSymbolProvider', args.query);
-            return text({ symbols: found.slice(0, 200).map(s => ({ name: s.name, kind: symbolKind(s.kind), container: s.containerName || undefined, ...location(s.location) })), total: found.length, truncated: found.length > 200 });
+            const note = !found.length ? 'No symbols found. Only language servers already running for loaded projects answer; this does not prove absence. Fall back to text search.'
+              : found.length > 200 ? 'Cut to the first 200 matches in VS Code\'s alphabetical order. Providers may also cap their own results, so total is not necessarily the true total. Narrow the query.' : undefined;
+            return text({ symbols: found.slice(0, 200).map(s => ({ name: s.name, kind: symbolKind(s.kind), container: s.containerName || undefined, ...location(s.location) })), total: found.length, truncated: found.length > 200, note });
           }
           const uri = await uriFor(args.path);
           await vscode.workspace.openTextDocument(uri);
@@ -186,20 +188,25 @@ function createAdapter(vscode, subscriptions = []) {
           if (kind === 'hover') return text((await run('vscode.executeHoverProvider', uri, position)).map(h => ({ contents: h.contents.map(c => clip(typeof c === 'string' ? c : c.value)).filter(Boolean), range: range(h.range) })).filter(h => h.contents.length));
           if (kind === 'codeActions') {
             const end = new vscode.Position(args.endLine ?? position.line, args.endColumn ?? position.character);
-            const actions = await run('vscode.executeCodeActionProvider', uri, new vscode.Range(position, end), undefined, 50);
-            const edits = edit => edit && edit.entries().flatMap(([u, list]) => list.map(e => ({ uri: u.toString(), range: range(e.range), newText: clip(e.newText) })));
+            // Resolving runs provider work for each action, so it is opt-in; edits supplied up front are always listed.
+            const actions = await run('vscode.executeCodeActionProvider', uri, new vscode.Range(position, end), args.only || undefined, args.resolveEdits ? 50 : 0);
+            // entries() yields text edits only; file operations and snippet edits are not listed.
+            const edits = edit => {
+              const list = edit.entries().flatMap(([u, items]) => items.map(e => ({ uri: u.toString(), range: range(e.range), newText: e.newText.slice(0, 2000), newTextTruncated: e.newText.length > 2000 || undefined })));
+              return { edits: list.slice(0, 100), ...(list.length > 100 ? { editsTotal: list.length, editsTruncated: true } : {}) };
+            };
             // The provider returns CodeActions and bare Commands; neither is applied here.
-            return text(actions.slice(0, 50).map(a => typeof a.command === 'string' ? { title: a.title, command: a.command } : {
-              title: a.title, kind: a.kind?.value, preferred: a.isPreferred || undefined, disabled: a.disabled?.reason,
-              diagnostics: a.diagnostics?.map(d => d.message), edits: edits(a.edit), command: a.command?.command
-            }));
+            return text({ actions: actions.slice(0, 50).map(a => typeof a.command === 'string' ? { title: a.title, command: a.command } : {
+              title: a.title, kind: a.kind?.value, preferred: a.isPreferred || undefined, ...(a.edit ? edits(a.edit) : {}), command: a.command?.command
+            }), total: actions.length, truncated: actions.length > 50 });
           }
           if (kind === 'callers' || kind === 'callees') {
             const describe = item => ({ name: item.name, kind: symbolKind(item.kind), detail: item.detail || undefined, uri: item.uri.toString(), range: range(item.selectionRange) });
             const result = [];
             for (const item of (await run('vscode.prepareCallHierarchy', uri, position)).slice(0, 5)) {
               const calls = await run(kind === 'callers' ? 'vscode.provideIncomingCalls' : 'vscode.provideOutgoingCalls', item);
-              result.push({ symbol: describe(item), calls: calls.slice(0, 200).map(c => ({ ...describe(c.from || c.to), ranges: c.fromRanges.map(range) })) });
+              // fromRanges are relative to the caller: c.from for incoming calls, the queried item for outgoing calls.
+              result.push({ symbol: describe(item), calls: calls.slice(0, 200).map(c => ({ ...describe(c.from || c.to), callSites: { uri: (kind === 'callers' ? c.from.uri : item.uri).toString(), ranges: c.fromRanges.map(range) } })), total: calls.length, truncated: calls.length > 200 });
             }
             return text(result);
           }
