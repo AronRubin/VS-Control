@@ -51,6 +51,25 @@ test('native exposure uses exact IDs, respects settings and blocks MCP recursion
   assert.equal(native.allowed({ name: 'mcp_vscode_open_browser_page' }, settings), false);
   assert.equal(native.allowed({ name: 'runTests' }, { groups: [] }), false);
 });
+test('notebook and code groups match exact Copilot tool IDs and stay disjoint', () => {
+  // vscode.lm IDs GitHub Copilot Chat contributes; a typo or extra copilot_* entry must fail here.
+  const copilot = g => native.GROUPS[g].filter(n => n.startsWith('copilot_')).sort();
+  assert.deepEqual(copilot('notebook'), ['copilot_getNotebookSummary', 'copilot_readNotebookCellOutput', 'copilot_runNotebookCell']);
+  assert.deepEqual(copilot('code'), ['copilot_findFiles', 'copilot_findTextInFiles', 'copilot_getChangedFiles', 'copilot_getErrors', 'copilot_listDirectory', 'copilot_readFile', 'copilot_searchCodebase', 'copilot_searchWorkspaceSymbols']);
+  // groupFor() takes the first match, so an ID in two groups would be misclassified silently.
+  const all = Object.values(native.GROUPS).flat();
+  assert.equal(new Set(all).size, all.length);
+  // Copilot's notebook edit tool needs a Copilot chat response stream and cannot succeed via vscode.lm.invokeTool.
+  for (const id of ['copilot_editNotebook', 'edit_notebook_file']) {
+    assert.equal(all.includes(id), false, id);
+    assert.equal(native.allowed({ name: id }, { groups: ['notebook', 'code'] }), false, id);
+  }
+  for (const [group, ids] of Object.entries({ notebook: ['copilot_runNotebookCell', 'run_notebook_cell'], code: ['copilot_readFile', 'read_file', 'copilot_searchWorkspaceSymbols', 'vscode_listCodeUsages'] })) {
+    for (const id of ids) assert.equal(native.groupFor(id), group, id);
+  }
+  assert.equal(native.allowed({ name: 'copilot_getNotebookSummary' }, { groups: ['notebook'] }), true);
+  assert.equal(native.allowed({ name: 'copilot_applyPatch' }, { groups: ['code', 'notebook'] }), false);
+});
 test('native names fit MCP constraints without escaping collisions', () => {
   const names = ['a.b', 'a_b', 'x'.repeat(200), 'open_browser_page'];
   const mapped = names.map(native.mcpName);
