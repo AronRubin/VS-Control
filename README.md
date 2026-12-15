@@ -8,7 +8,7 @@ Works with the **Claude Code CLI and VS Code extension** through a local MCP bri
 
 - **Browser:** Open pages, click, type, read content, and take screenshots in VS Code's integrated browser.
 - **Tests:** Run tests, inspect failures, and use the Test Explorer.
-- **Editor:** Read diagnostics and selections, open files, and find symbols, definitions, and references.
+- **Editor:** Read diagnostics and selections, open files, find symbols, definitions, type definitions, implementations, references, callers and callees, search workspace symbols, and read hover types and code actions.
 - **Tasks and debugging:** Run configured tasks, check exit codes, start or stop named debug configurations, set and remove breakpoints, inspect the stack and variables of a paused session, and evaluate expressions.
 
 The included skill and session hook guide Claude toward available IDE tools when relevant.
@@ -66,7 +66,7 @@ Browser and testing tools are enabled by default. To also expose available termi
 }
 ```
 
-Available tools depend on VS Code and installed extensions. The bridge and Claude must run on the same host as the same user. Windows and remote setups have not been tested.
+Available tools depend on VS Code and installed extensions. Most notebook and code tools come from GitHub Copilot Chat and follow Copilot's own access rules and VS Code confirmations, not VS Control's workspace-only checks: `code` can read and search workspace files (including ignored files) and rename symbols, which edits files; `notebook` can read notebooks and run cells (with confirmation). The bridge and Claude must run on the same host as the same user. Windows and remote setups have not been tested.
 
 ## Development
 
