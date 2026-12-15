@@ -216,7 +216,7 @@ function createAdapter(vscode, subscriptions = [], { picker } = {}) {
         }
         case 'vscode_picked_element': {
           const held = picker?.held();
-          return text(held || { picked: false, hint: 'Nothing picked in this window yet. Ask the user to run VS Control: Pick Element (Ctrl+Alt+C / Cmd+Alt+C) on a page shared with the agent.' });
+          return text(held || { picked: false, hint: 'Nothing picked in this window yet. Ask the user to run VS Control: Pick Element for Claude (the button in the browser title bar, or the Command Palette) on a page shared with the agent.' });
         }
         case 'vscode_command': {
           if (!commands().includes(args.command)) throw new Error('Command is not permitted. Inspect vscode_capabilities; enable additional commands in user settings only if intended.');

@@ -2,8 +2,11 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const native = require('./native.cjs');
+const { contains, canonical } = require('../lib/state.cjs');
 
 const PICK_DIRECTORY = path.join('.vs-control', 'picks');
+const PICK_FILE = /^[a-z0-9-]{1,30}-\d{6}(-\d+)?\.md$/;
+const TAG = /^[a-z][a-z0-9-]{0,40}$/i;
 const KEEP_PICKS = 20;
 const MAX_TEXT = 2000;
 const MAX_HTML = 20000;
@@ -76,29 +79,58 @@ function pickInPage(limits) {
 
 // VS Code shows this code in its confirmation dialog, so it opens with a plain
 // statement of what approving it does.
-const PICK_CODE = `// VS Control: Pick Element for Claude. Highlights the element under the mouse and waits for your click (Esc cancels, expires in ${EXPIRE_MS / 60000} minutes). Reads only the clicked element; the click is not passed to the page.
+const PICK_CODE = `// VS Control: Pick Element for Claude. Highlights the element under the mouse and waits for your click (Esc cancels, expires in ${EXPIRE_MS / 60000} minutes). Reads the clicked element plus the page URL and title. The click is not passed to the page, except inside iframes, which cannot be picked.
 return await page.evaluate(${pickInPage}, ${JSON.stringify({ text: MAX_TEXT, html: MAX_HTML, expire: EXPIRE_MS })});`;
 
-// list_browser_pages lines look like "- [id] Title (url) (active)".
+// Errors with fixed, extension-authored text. Only these may be shown in a
+// notification: VS Code turns [label](command:...) in notification text into
+// links that run the command, so page or tool text never goes there.
+const notice = message => Object.assign(new Error(message), { notice: true });
+
+// list_browser_pages lines look like "- [id] Title (url) (active)", with an
+// optional " (resource-backed; ...)" before the state.
 function parsePages(text) {
-  return String(text).split(/\r?\n/).map(line => /^\s*(?:-|\d+\.)\s+\[([^\]]+)\]\s+(.*?)\s+\((active|visible|not visible)\)\s*$/.exec(line)).filter(Boolean)
+  text = String(text);
+  const pages = text.split(/\r?\n/).map(line => /^\s*(?:-|\d+\.)\s+\[([^\]]+)\]\s+(.*?)\s+\((active|visible|not visible)\)\s*$/.exec(line)).filter(Boolean)
     // URLs may contain parentheses but never spaces; titles may contain both.
-    .map(([, id, rest, state]) => { const url = /^(.*?)\s*\(([a-z][\w+.-]*:\S*)\)$/i.exec(rest); return { id, title: url ? url[1] : rest, url: url?.[2], state }; });
+    .map(([, id, rest, state]) => { rest = rest.replace(/\s*\(resource-backed;[^)]*\)$/, ''); const url = /^(.*?)\s*\(([a-z][\w+.-]*:\S*)\)$/i.exec(rest); return { id, title: url ? url[1] : rest, url: url?.[2], state }; });
+  if (!pages.length && text.trim() && !/No browser pages are currently (?:open|shared with you)\./.test(text)) throw notice('Unrecognized list_browser_pages output; this VS Code version may be unsupported.');
+  return pages;
 }
 function choosePage(pages) {
   return pages.find(p => p.state === 'active') || (pages.filter(p => p.state === 'visible').length === 1 ? pages.find(p => p.state === 'visible') : undefined);
 }
-// run_playwright_code returns "Result: <json>", a deferred ID, or error text.
+// run_playwright_code returns "Result: <json>", a deferred ID, or error text,
+// followed by a page summary. The deferred marker only counts at the start of
+// its own part, never inside the result JSON or the summary.
 function parseResult(result) {
   const texts = (result?.content || []).filter(p => p.type === 'text').map(p => p.text);
-  const deferred = texts.map(t => /\[deferredResultId=([^\]]+)\]/.exec(t)).find(Boolean);
-  if (deferred) return { deferredResultId: deferred[1] };
   const value = texts.find(t => t.startsWith('Result: '));
   if (value !== undefined) return { value: JSON.parse(value.slice('Result: '.length)) };
+  const deferred = texts.map(t => /^\[deferredResultId=([^\]\s]+)\]/.exec(t)).find(Boolean);
+  if (deferred) return { deferredResultId: deferred[1] };
   return { error: texts.join('\n') || 'run_playwright_code returned no result.' };
 }
+// The page's main world controls everything pickInPage returns (it can patch
+// any builtin), so the pick is rebuilt from known fields with fixed limits.
+const line = (value, max) => (typeof value === 'string' ? value : '').replace(/[\r\n\u0085\u2028\u2029`]+/g, ' ').slice(0, max);
+const integer = n => Number.isFinite(n) ? Math.round(n) : 0;
+function sanitize(value) {
+  if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw notice('The page returned an invalid pick.');
+  const text = typeof value.text === 'string' ? value.text : '';
+  const html = typeof value.outerHTML === 'string' ? value.outerHTML : '';
+  const rect = value.rect && typeof value.rect === 'object' ? value.rect : {};
+  return {
+    tag: typeof value.tag === 'string' && TAG.test(value.tag) ? value.tag : 'element', id: line(value.id, 300) || undefined,
+    classes: (Array.isArray(value.classes) ? value.classes : []).filter(c => typeof c === 'string').slice(0, 20).map(c => line(c, 200)),
+    selector: line(value.selector, 1000), inShadowRoot: value.inShadowRoot === true,
+    text: text.slice(0, MAX_TEXT), outerHTML: html.slice(0, MAX_HTML), truncated: value.truncated === true || html.length > MAX_HTML,
+    rect: { x: integer(rect.x), y: integer(rect.y), width: integer(rect.width), height: integer(rect.height) },
+    url: line(value.url, 2000), title: line(value.title, 300)
+  };
+}
 function fileName(element, date = new Date()) {
-  const tag = String(element.tag || 'element').replace(/[^a-z0-9-]/gi, '').slice(0, 30) || 'element';
+  const tag = String(element.tag || 'element').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30) || 'element';
   const stamp = [date.getHours(), date.getMinutes(), date.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
   return `${tag}-${stamp}.md`;
 }
@@ -122,16 +154,32 @@ function toMarkdown(element) {
   lines.push(`## HTML${element.truncated ? ` (first ${MAX_HTML} characters)` : ''}`, '', fence(element.outerHTML, 'html'), '');
   return lines.join('\n');
 }
+// A committed symlink must not redirect writes or pruning out of the workspace:
+// both directories must be real, the result must resolve inside the folder,
+// files are created exclusively and only own pick files are pruned.
 async function writePick(folder, element, date = new Date()) {
   const root = path.join(folder, '.vs-control');
   const directory = path.join(folder, PICK_DIRECTORY);
+  for (const dir of [root, directory]) {
+    const stat = await fs.lstat(dir).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) throw notice('Refusing to write the pick: .vs-control and .vs-control/picks must be real directories, not symlinks.');
+  }
   await fs.mkdir(directory, { recursive: true });
+  if (!contains(await canonical(folder), await fs.realpath(directory))) throw notice('Refusing to write the pick: .vs-control/picks resolves outside the workspace folder.');
   // Self-ignoring directory: picks never show up as workspace changes.
   await fs.writeFile(path.join(root, '.gitignore'), '*\n', { flag: 'wx' }).catch(error => { if (error.code !== 'EEXIST') throw error; });
-  let file = path.join(directory, fileName(element, date));
-  for (let n = 2; await fs.access(file).then(() => true, () => false); n++) file = path.join(directory, fileName(element, date).replace(/\.md$/, `-${n}.md`));
-  await fs.writeFile(file, toMarkdown(element));
-  const entries = await Promise.all((await fs.readdir(directory)).filter(f => f.endsWith('.md')).map(async f => ({ f, t: (await fs.stat(path.join(directory, f))).mtimeMs })));
+  const markdown = toMarkdown(element);
+  const name = fileName(element, date);
+  let file;
+  // 'wx' (O_EXCL) never overwrites or follows an existing entry, including a dangling symlink.
+  for (let n = 1; !file; n++) {
+    const candidate = path.join(directory, n === 1 ? name : name.replace(/\.md$/, `-${n}.md`));
+    file = await fs.writeFile(candidate, markdown, { flag: 'wx' }).then(() => candidate, error => { if (error.code !== 'EEXIST' || n >= 100) throw error; });
+  }
+  const entries = (await Promise.all((await fs.readdir(directory)).filter(f => PICK_FILE.test(f)).map(async f => {
+    const stat = await fs.lstat(path.join(directory, f)).catch(() => null);
+    return stat?.isFile() ? { f, t: stat.mtimeMs } : null;
+  }))).filter(Boolean);
   for (const { f } of entries.sort((a, b) => b.t - a.t).slice(KEEP_PICKS)) await fs.rm(path.join(directory, f), { force: true });
   return file;
 }
@@ -142,8 +190,17 @@ function createPicker(vscode, { output } = {}) {
   let generation = 0;
   let pending;
   const has = name => (vscode.lm?.tools || []).some(t => t.name === name);
+  // Declining VS Code's confirmation arrives as a plain Error named 'Canceled'.
+  const cancelled = error => error instanceof vscode.CancellationError || (error?.name === 'Canceled' && error?.message === 'Canceled');
   async function invoke(name, input, token) {
     return native.convertResult(await vscode.lm.invokeTool(name, { input, toolInvocationToken: undefined }, token));
+  }
+  // Best effort: the in-page picker treats Escape as cancel, and type_in_page
+  // with a key raises no confirmation.
+  function pressEscape(page) {
+    if (!has('type_in_page')) return;
+    const source = new vscode.CancellationTokenSource();
+    void invoke('type_in_page', { pageId: page.id, key: 'Escape' }, source.token).catch(() => {}).finally(() => source.dispose());
   }
   async function readiness() {
     const problems = [];
@@ -152,8 +209,10 @@ function createPicker(vscode, { output } = {}) {
     else for (const tool of ['list_browser_pages', 'run_playwright_code']) if (!has(tool)) problems.push(`Native tool ${tool} is not available in this VS Code version.`);
     if (!vscode.workspace.isTrusted) problems.push('The workspace is not trusted.');
     if (!(vscode.workspace.workspaceFolders || []).length) problems.push('Open a workspace folder; picks are written inside it.');
-    const addToChat = (await vscode.commands.getCommands(true)).includes('claude-vscode.addToChat');
-    return { ready: problems.length === 0, browserToolsEnabled, addToChat, problems };
+    // With claudeCode.useTerminal a pick is not sent to addToChat (see deliver).
+    const useTerminal = vscode.workspace.getConfiguration('claudeCode').get('useTerminal') === true;
+    const addToChat = !useTerminal && (await vscode.commands.getCommands(true)).includes('claude-vscode.addToChat');
+    return { ready: problems.length === 0, browserToolsEnabled, addToChat, useTerminal, problems };
   }
   async function activePage(token) {
     const listed = await invoke('list_browser_pages', {}, token);
@@ -161,7 +220,7 @@ function createPicker(vscode, { output } = {}) {
     const pages = parsePages(text);
     const page = choosePage(pages);
     if (page) return page;
-    if (!pages.length) throw new Error(/open but not shared/.test(text) ? 'Share the browser page with the agent first (Share with Agent in the browser toolbar).' : 'Open a page in the integrated browser first.');
+    if (!pages.length) throw notice(/open but not shared/.test(text) ? 'Share the browser page with the agent first (Share with Agent in the browser toolbar).' : 'Open a page in the integrated browser first.');
     const choice = await vscode.window.showQuickPick(pages.map(p => ({ label: p.title || p.url || p.id, description: p.url, page: p })), { placeHolder: 'Pick an element in which browser page?' });
     if (!choice) throw new vscode.CancellationError();
     return choice.page;
@@ -175,16 +234,17 @@ function createPicker(vscode, { output } = {}) {
     if (response.error) throw new Error(response.error);
     return response.value;
   }
-  async function deliver(element) {
-    const folder = vscode.workspace.workspaceFolders[0].uri.fsPath;
-    const file = await writePick(folder, element);
+  // addToChat always targets the Claude Code extension chat. With
+  // claudeCode.useTerminal the user works in the CLI, where it would open a
+  // Claude Code GUI tab instead, so only the static notification is shown.
+  async function deliver(file) {
     const uri = vscode.Uri.file(file);
-    if ((await vscode.commands.getCommands(true)).includes('claude-vscode.addToChat')) {
+    if (vscode.workspace.getConfiguration('claudeCode').get('useTerminal') !== true && (await vscode.commands.getCommands(true)).includes('claude-vscode.addToChat')) {
       await vscode.commands.executeCommand('claude-vscode.addToChat', uri);
-      return { file, sentTo: 'claude-vscode.addToChat' };
+      return 'claude-vscode.addToChat';
     }
-    void vscode.window.showInformationMessage(`Picked <${element.tag}>. Claude can read it with vscode_picked_element.`, 'Open File').then(open => { if (open) void vscode.window.showTextDocument(uri); });
-    return { file, sentTo: 'none' };
+    void vscode.window.showInformationMessage('Picked an element. Claude can read it with vscode_picked_element.', 'Open File').then(open => { if (open) void vscode.window.showTextDocument(uri); });
+    return 'none';
   }
   async function pick() {
     const state = await readiness();
@@ -193,22 +253,32 @@ function createPicker(vscode, { output } = {}) {
     const mine = ++generation;
     const source = new vscode.CancellationTokenSource();
     pending = source;
-    let page;
+    // Cancelling (or a newer pick) leaves the in-page overlay swallowing clicks
+    // until it expires; Escape removes it while the code runs.
+    let picking;
+    const onCancel = source.token.onCancellationRequested(() => { if (picking) pressEscape(picking); });
     try {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Click an element in the browser (Esc cancels)', cancellable: true }, async (_progress, cancelToken) => {
         cancelToken.onCancellationRequested(() => source.cancel());
-        page = await activePage(source.token);
-        const element = await run(page, source.token);
-        if (!element || mine !== generation) return;
-        held = { sequence: ++sequence, pickedAt: new Date().toISOString(), pageId: page.id, ...element };
-        Object.assign(held, await deliver(held));
-        output?.appendLine(`Picked ${held.selector} on ${held.url}; wrote ${held.file}.`);
+        const page = await activePage(source.token);
+        if (source.token.isCancellationRequested) return;
+        picking = page;
+        const value = await run(page, source.token).finally(() => { picking = undefined; });
+        if (source.token.isCancellationRequested || mine !== generation || value === null) return;
+        // Trusted fields last, so the page cannot spoof them.
+        const element = { ...sanitize(value), sequence: ++sequence, pickedAt: new Date().toISOString(), pageId: page.id };
+        const file = await writePick(vscode.workspace.workspaceFolders[0].uri.fsPath, element);
+        const picked = { ...element, file, sentTo: 'none' };
+        held = picked;
+        picked.sentTo = await deliver(file);
+        output?.appendLine(`Picked ${picked.selector} on ${picked.url}; wrote ${file}.`);
       });
     } catch (error) {
-      if (error instanceof vscode.CancellationError || source.token.isCancellationRequested) return;
+      if (cancelled(error) || source.token.isCancellationRequested) return;
       output?.appendLine(`Pick failed: ${error.message}`);
-      void vscode.window.showErrorMessage(`VS Control pick failed: ${error.message}`);
+      void vscode.window.showErrorMessage(error.notice ? `VS Control pick failed: ${error.message}` : 'VS Control pick failed. See Output › VS Control for details.');
     } finally {
+      onCancel.dispose();
       if (pending === source) pending = undefined;
       source.dispose();
     }
@@ -216,4 +286,4 @@ function createPicker(vscode, { output } = {}) {
   return { pick, readiness, held: () => held };
 }
 
-module.exports = { createPicker, pickInPage, PICK_CODE, EXPIRE_MS, parsePages, choosePage, parseResult, fileName, toMarkdown, writePick, PICK_DIRECTORY };
+module.exports = { createPicker, pickInPage, PICK_CODE, EXPIRE_MS, parsePages, choosePage, parseResult, sanitize, fileName, toMarkdown, writePick, PICK_DIRECTORY };

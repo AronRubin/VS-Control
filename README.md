@@ -60,9 +60,9 @@ For browser tools, enable `workbench.browser.enableChatTools` in VS Code. Existi
 
 ### Pick an element
 
-On a page shared with the agent, click the **Pick Element for Claude** button in the browser's title bar, or press <kbd>Ctrl+Alt+C</kbd> (<kbd>Cmd+Alt+C</kbd> on macOS). Hover to highlight, click to pick, or press <kbd>Esc</kbd> to cancel. The click is not passed to the page.
+On a page shared with the agent, click the **Pick Element for Claude** button in the browser's title bar, or run **VS Control: Pick Element for Claude** from the Command Palette. There is no default shortcut; bind one in Keyboard Shortcuts if you like. Hover to highlight, click to pick, or press <kbd>Esc</kbd> to cancel. The click is not passed to the page. Elements inside iframes cannot be picked, and clicks inside an iframe reach the page.
 
-The element's tag, text, HTML, CSS selector and page URL are written to `.vs-control/picks/` in the workspace (a self-ignoring folder that keeps the last 20 picks). In the Claude Code VS Code extension the file is added to the prompt as an @-mention. Claude can also read the last pick with the `vscode_picked_element` tool.
+The element's tag, text, HTML, CSS selector and page URL are written to `.vs-control/picks/` in the workspace (a self-ignoring folder that keeps the last 20 picks). The @-mention goes to the Claude Code VS Code extension's chat, not to a CLI session: if `claudeCode.useTerminal` is on, or the extension is not installed, VS Control only shows a notification. In the CLI, Claude reads the last pick with the `vscode_picked_element` tool.
 
 Browser and testing tools are enabled by default. To also expose available terminal, notebook, and code tools, add this to your VS Code user settings:
 
